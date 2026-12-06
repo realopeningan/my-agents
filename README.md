@@ -207,3 +207,7 @@ cd my-agents
 
 - [likeratel/my-agents](https://github.com/likeratel/my-agents) — 원본 한 벌을 두고 설치로 연결하는 구조
 - [cursor/plugins의 pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT 라이선스, Copyright (c) 2026 Lauren Tan) — "같은 실수는 구조로 막는다"는 원칙을 가져왔습니다. `skills/reflect/`와 `rules/reporting.md`의 "끝났다고 말하기 전에" 절은 pstack의 `reflect` 스킬과 `prove-it-works` 원칙을 참고해 한국어로 다시 쓴 것입니다.
+
+## 라이선스
+
+[MIT](./LICENSE)입니다. 자유롭게 가져다 쓰고 고쳐도 됩니다. 저작권 표시와 라이선스 문구만 남겨 주세요.
