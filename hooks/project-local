@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""프로젝트 전용 규칙과 차단 장치를, 그 프로젝트 저장소 안에서만 켠다.
+
+프로젝트 전용 내용은 이 저장소에 두지 않는다. ~/.claude-local/<이름>/ 에 두고,
+그 폴더의 project.json 이 어느 저장소의 것인지 알려 준다.
+
+    ~/.claude-local/<이름>/project.json   {"remote": "<소유자/저장소>"}  (git 원격 주소의 끝부분)
+    ~/.claude-local/<이름>/rules.md       세션을 시작할 때 읽어 넣을 규칙 (없어도 됨)
+    ~/.claude-local/<이름>/hooks/pre-bash Bash 명령을 실행하기 전에 돌릴 검사 (없어도 됨)
+
+쓰는 법 (Claude Code 훅에서 부른다. 훅 입력 JSON 을 표준 입력으로 받는다):
+
+    project-local session-start   지금 폴더의 저장소에 맞는 rules.md 를 출력한다
+    project-local pre-bash        맞는 프로젝트의 hooks/pre-bash 를 돌리고 그 결과를 그대로 돌려준다
+    project-local which [폴더]    어느 프로젝트로 판별되는지 출력한다 (확인용)
+
+어느 프로젝트에도 맞지 않으면 아무것도 하지 않고 0 으로 끝난다.
+이 장치가 고장 나도 작업을 막지 않도록, 예상하지 못한 오류도 0 으로 끝낸다.
+"""
+import json
+import os
+import subprocess
+import sys
+
+LOCAL_ROOT = os.path.expanduser(os.environ.get("CLAUDE_LOCAL_ROOT", "~/.claude-local"))
+
+
+def git_remotes(folder):
+    """폴더가 속한 저장소의 원격 주소들. 저장소가 아니면 빈 목록."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", folder, "remote", "-v"],
+            capture_output=True, text=True, timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    return sorted({line.split()[1] for line in out.stdout.splitlines() if len(line.split()) >= 2})
+
+
+def projects():
+    """등록된 프로젝트 목록: (폴더, 원격 주소에서 찾을 글자)."""
+    found = []
+    try:
+        names = sorted(os.listdir(LOCAL_ROOT))
+    except OSError:
+        return found
+    for name in names:
+        folder = os.path.join(LOCAL_ROOT, name)
+        try:
+            with open(os.path.join(folder, "project.json"), encoding="utf-8") as f:
+                remote = (json.load(f).get("remote") or "").strip()
+        except (OSError, ValueError, AttributeError):
+            continue
+        if remote:
+            found.append((folder, remote))
+    return found
+
+
+def match(folder):
+    """폴더의 저장소에 맞는 프로젝트 폴더. 없으면 None."""
+    remotes = git_remotes(folder)
+    if not remotes:
+        return None
+    for project_dir, needle in projects():
+        if any(same_repo(url, needle) for url in remotes):
+            return project_dir
+    return None
+
+
+def same_repo(url, needle):
+    """원격 주소가 needle(소유자/저장소)로 끝나는가. 이름이 더 긴 다른 저장소는 맞지 않는다."""
+    url = url.rstrip("/")
+    if url.endswith(".git"):
+        url = url[:-4]
+    needle = needle.strip("/")
+    if needle.endswith(".git"):
+        needle = needle[:-4]
+    if not url.endswith(needle):
+        return False
+    before = url[: len(url) - len(needle)]
+    return before == "" or before[-1] in "/:"
+
+
+def read_input():
+    try:
+        return sys.stdin.read()
+    except OSError:
+        return ""
+
+
+def cwd_of(raw):
+    try:
+        cwd = (json.loads(raw) or {}).get("cwd")
+    except (ValueError, AttributeError):
+        cwd = None
+    return cwd or os.getcwd()
+
+
+def session_start():
+    raw = read_input()
+    project_dir = match(cwd_of(raw))
+    if not project_dir:
+        return 0
+    try:
+        with open(os.path.join(project_dir, "rules.md"), encoding="utf-8") as f:
+            rules = f.read().strip()
+    except (OSError, ValueError):
+        return 0
+    if rules:
+        print(f"아래는 이 저장소에서만 적용하는 사용자의 개인 규칙입니다 (출처: {project_dir}/rules.md).\n")
+        print(rules)
+    return 0
+
+
+def pre_bash():
+    raw = read_input()
+    project_dir = match(cwd_of(raw))
+    if not project_dir:
+        return 0
+    check = os.path.join(project_dir, "hooks", "pre-bash")
+    if not os.access(check, os.X_OK):
+        return 0
+    try:
+        done = subprocess.run([check], input=raw, capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.stderr.write(f"project-local: {check} 를 돌리지 못했습니다 ({error}). 검사 없이 진행합니다.\n")
+        return 0
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    return done.returncode
+
+
+def which(folder):
+    project_dir = match(folder)
+    print(project_dir or "(맞는 프로젝트 없음)")
+    return 0
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else ""
+    if mode == "session-start":
+        return session_start()
+    if mode == "pre-bash":
+        return pre_bash()
+    if mode == "which":
+        return which(argv[2] if len(argv) > 2 else os.getcwd())
+    sys.stderr.write(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except Exception as error:  # 장치 고장으로 작업을 막지 않는다
+        sys.stderr.write(f"project-local: {error}\n")
+        sys.exit(0)
